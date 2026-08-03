@@ -1,63 +1,50 @@
-import mysql.connector as mycon
-from mysql.connector import Error
-import hashlib
-from tkinter import messagebox
+"""Registration and login service backed by MySQL users table."""
+from __future__ import annotations
 
-# ---------------- DATABASE CONNECTION ----------------
-def connect_to_db():
-    try:
-       return mycon.connect(
-    host="localhost",
-    user="root",
-    password="Root@123",
-    database="sampleproject")
-    except Error as e:
-        messagebox.showerror("Database Error", str(e))
+import hashlib
+import re
+
+import mysql.connector
+
+from database import Database
+
+
+class AuthService:
+    """Owns user validation and authentication database operations."""
+    def __init__(self, database: Database):
+        """Receive the shared database gateway from application startup."""
+        self.database = database
+
+    @staticmethod
+    def validate(name: str, email: str, password: str) -> str | None:
+        """Return a user-friendly validation message, or None when valid."""
+        if not name:
+            return "Enter your name."
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return "Enter a valid email address."
+        if len(password) < 8:
+            return "Password must contain at least 8 characters."
         return None
 
-# ---------------- USER REGISTRATION ----------------
-def register_user(name, email, password):
+    @staticmethod
+    def password_hash(password: str) -> str:
+        """Create the password value stored in the users table."""
+        return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
-    # -------- BASIC VALIDATION --------
-    if not name or not email or not password:
-        messagebox.showerror("Error", "All fields are required.")
-        return
+    def register(self, name: str, email: str, password: str) -> tuple[bool, str]:
+        """Validate and create a user while preventing duplicate emails."""
+        error = self.validate(name, email, password)
+        if error:
+            return False, error
+        try:
+            with self.database.cursor() as (_, cursor):
+                cursor.execute("INSERT INTO users(name,email,password_hash) VALUES(%s,%s,%s)", (name, email.lower(), self.password_hash(password)))
+        except mysql.connector.IntegrityError:
+            return False, "This email is already registered."
+        return True, "Account created. Please sign in."
 
-    MIN_PASSWORD_LENGTH = 8
-    if len(password) < MIN_PASSWORD_LENGTH:
-        messagebox.showerror(
-            "Error",
-            f"Password must be at least {MIN_PASSWORD_LENGTH} characters long."
-        )
-        return
-
-    try:
-        hashed_password = hashlib.sha256(password.encode()).hexdigest()
-        db = connect_to_db()
-        if not db:
-            return
-
-        cur = db.cursor()
-
-        # -------- DUPLICATE EMAIL CHECK --------
-        cur.execute("SELECT email FROM user WHERE email=%s", (email,))
-        if cur.fetchone():
-            messagebox.showerror("Error", "Email already registered.")
-            cur.close()
-            db.close()
-            return
-
-        # -------- INSERT USER --------
-        cur.execute("""
-            INSERT INTO user (name, email, password, join_date)
-            VALUES (%s, %s, %s, CURDATE())
-        """, (name, email, hashed_password))
-
-        db.commit()
-        messagebox.showinfo("Success", "User registered successfully!")
-
-        cur.close()
-        db.close()
-
-    except Error as e:
-        messagebox.showerror("Error", str(e))
+    def login(self, email: str, password: str) -> dict | None:
+        """Return the signed-in user record when the credentials match."""
+        with self.database.cursor(dictionary=True) as (_, cursor):
+            cursor.execute("SELECT id,name,email,joined_at FROM users WHERE email=%s AND password_hash=%s", (email.lower(), self.password_hash(password)))
+            return cursor.fetchone()
